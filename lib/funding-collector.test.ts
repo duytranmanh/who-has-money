@@ -10,9 +10,10 @@ let directory: string;
 let time: Date;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "funding-collector-"));
+  vi.spyOn(console, "error").mockImplementation(() => {});
   time = new Date("2026-11-01T12:00:00Z");
 });
-afterEach(() => { rmSync(directory, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); rmSync(directory, { recursive: true, force: true }); });
 const company = (slug: string, date = "2026-10-15T00:00:00Z", country: string | null = "US") =>
   ({ ...fixture.companies[0], slug, announced_at: date, hq_country: country });
 const page = (companies: unknown[], next_offset: number | null) => Response.json({ companies, next_offset });
@@ -147,4 +148,72 @@ it("finishes across midnight using the starting day's window and budget", async 
   expect(store.readState()?.budgetDate).toBe("2026-11-01");
   expect(store.readState()?.callsAttempted).toBe(2);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+// Capture the same JSON diagnostics operators see, including nested fetch error codes.
+function logs() {
+  return vi.mocked(console.error).mock.calls.map(([line]) => JSON.parse(line));
+}
+
+it("distinguishes network failures from upstream HTTP failures without leaking request data", async () => {
+  const { request, run } = setup();
+  request.mockRejectedValue(new TypeError("Bearer test-key private-body", {
+    cause: Object.assign(new Error("private-host"), { code: "ENOTFOUND" }),
+  }));
+  expect((await run()).status).toBe("failed");
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.page_failed", failure: "network",
+    errorName: "TypeError", causeCode: "ENOTFOUND", offset: 0 }));
+  const started = logs().find(row => row.event === "funding.refresh_started");
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.refresh_completed",
+    refreshId: started.refreshId, status: "failed" }));
+  expect(JSON.stringify(logs())).not.toMatch(/test-key|private-body|private-host|Authorization/);
+});
+
+it.each([401, 429, 503])("logs HTTP %s and the persisted cooldown", async status => {
+  const { request, run } = setup();
+  request.mockResolvedValue(new Response("secret-response", { status }));
+  await run();
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.page_failed", failure: "http", status }));
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.cooldown_saved", nextAllowedAttemptAt: expect.any(String) }));
+  expect(JSON.stringify(logs())).not.toContain("secret-response");
+});
+
+it.each([
+  ["decode", () => new Response("private-invalid-json")],
+  ["validate", () => page([], 0)],
+])("identifies response %s failures", async (stage, response) => {
+  const { request, run } = setup();
+  request.mockResolvedValue(response());
+  await run();
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.page_failed", failure: stage }));
+  expect(JSON.stringify(logs())).not.toContain("private-invalid-json");
+});
+
+it("identifies storage failure before any request is sent", async () => {
+  const { store, request, run } = setup();
+  vi.spyOn(store, "saveState").mockImplementationOnce(() => {
+    throw Object.assign(new Error("private-path"), { code: "ENOSPC" });
+  });
+  await expect(run()).rejects.toThrow("private-path");
+  expect(request).not.toHaveBeenCalled();
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.refresh_failed", stage: "save_budget", errorCode: "ENOSPC" }));
+  expect(JSON.stringify(logs())).not.toContain("private-path");
+});
+
+it("records timeout identity without treating it as an upstream HTTP response", async () => {
+  const { request, run } = setup();
+  request.mockRejectedValue(new DOMException("private-timeout", "TimeoutError"));
+  await run();
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.page_failed", failure: "network", errorName: "TimeoutError" }));
+  expect(logs().filter(row => row.failure === "http")).toHaveLength(0);
+});
+
+it("logs missing configuration and snapshot write failures at their boundaries", async () => {
+  const { store, request, run } = setup();
+  await expect(collectFunding({ store, fetch: request, apiKey: "" })).rejects.toThrow("not configured");
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.refresh_failed", stage: "configuration" }));
+  request.mockResolvedValue(page([], null));
+  vi.spyOn(store, "saveSnapshot").mockImplementationOnce(() => { throw Object.assign(new Error("private-path"), { code: "EACCES" }); });
+  await expect(run()).rejects.toThrow("private-path");
+  expect(logs()).toContainEqual(expect.objectContaining({ event: "funding.refresh_failed", stage: "save_snapshot", errorCode: "EACCES" }));
 });

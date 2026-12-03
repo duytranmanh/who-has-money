@@ -19,6 +19,7 @@ let store: ReturnType<typeof createFundingStorage>;
 const snapshot = { fetchedAt: "2026-11-01T12:00:00.000Z", windowStart: "2026-10-11T00:00:00.000Z",
   windowEnd: "2026-10-18T00:00:00.000Z", coverage: "complete" as const, companies: fixture.companies };
 beforeEach(async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
   directory = mkdtempSync(join(tmpdir(), "funding-api-"));
   const actual = await vi.importActual<typeof import("../../../lib/funding-storage")>("../../../lib/funding-storage");
   store = actual.createFundingStorage(directory);
@@ -29,6 +30,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected network call")));
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -89,5 +91,27 @@ it("returns safe errors for corrupt storage and missing configuration", async ()
   writeFileSync(join(directory, "state.json"), "broken");
   expect((await GET()).status).toBe(500);
   expect((await POST()).status).toBe(500);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("logs safe storage read diagnostics while preserving the generic API error", async () => {
+  vi.spyOn(store, "readLatestSnapshot").mockImplementationOnce(() => {
+    throw Object.assign(new Error("private-storage-path"), { code: "EACCES" });
+  });
+  const response = await GET();
+  expect(response.status).toBe(500);
+  expect(await response.json()).toEqual({ error: "Could not read saved funding data." });
+  const logs = vi.mocked(console.error).mock.calls.map(([line]) => JSON.parse(line));
+  expect(logs).toContainEqual(expect.objectContaining({ event: "funding.read_failed", errorCode: "EACCES" }));
+  expect(JSON.stringify(logs)).not.toContain("private-storage-path");
+});
+
+it("correlates collector failures with the API boundary", async () => {
+  vi.stubEnv("RECENT_FUNDING_API_KEY", "");
+  expect((await POST()).status).toBe(500);
+  const logs = vi.mocked(console.error).mock.calls.map(([line]) => JSON.parse(line));
+  const started = logs.find(row => row.event === "funding.refresh_started");
+  expect(logs).toContainEqual(expect.objectContaining({ event: "funding.refresh_failed", refreshId: started.refreshId, stage: "configuration" }));
+  expect(logs).toContainEqual(expect.objectContaining({ event: "funding.api_failed", refreshId: started.refreshId, stage: "collection" }));
   expect(fetch).not.toHaveBeenCalled();
 });

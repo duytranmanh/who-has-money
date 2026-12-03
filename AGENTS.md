@@ -49,3 +49,22 @@ This version has breaking changes — APIs, conventions, and file structure may 
 This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->
+
+## Agent skills
+
+### Issue tracker
+
+Before creating or reading specs, tickets, or work maps, read
+`docs/agents/issue-tracker.md`. Work is tracked in local Markdown files
+under `docs/work/`.
+
+### Triage labels
+
+Before triaging tickets, read `docs/agents/triage-labels.md`.
+Use the default triage role strings.
+
+### Domain docs
+
+Before exploring domain concepts or recording decisions, read
+`docs/agents/domain.md`. This repo uses one glossary at
+`docs/GLOSSARY.md` and architecture decision records under `docs/adr/`.

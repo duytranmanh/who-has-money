@@ -73,3 +73,33 @@ Target: funding announced 14–21 days ago; optionally show only the newest avai
 For every approach: save results locally, refresh at most daily, cap calls below 10/day, and label incomplete coverage. Never fill gaps with older companies.
 
 Assumption to verify: Free-plan redaction happens after pagination, and empty pages retain a usable `next_offset`.
+
+
+## Funding fetch diagnostics
+
+Funding API and collector diagnostics use the existing JSON logger on server stderr.
+During local development, read the terminal running `npm run dev`. In Docker, read
+that application's container logs. These logs are not written to a separate file.
+
+Each refresh has a `refreshId`; match it across `funding.refresh_started`, page
+requests, persistence events, and the final outcome. Saved-data GET requests have
+a separate `requestId`.
+
+- `funding.page_started`: offset and attempted daily call count.
+- `funding.page_completed`: HTTP status, duration, received and collected counts, and next offset.
+- `funding.page_failed`: `failure` identifies `network`, `http`, `decode`, or `validate`.
+  Network errors retain `errorName`, `errorCode`, and nested `causeCode` when available
+  (for example, `TimeoutError` or `ENOTFOUND`). HTTP failures include the real status.
+- `funding.cooldown_saved`: persisted `nextAllowedAttemptAt`.
+- `funding.snapshot_saved`: coverage and saved company count.
+- `funding.refresh_completed`: final collector status, including busy, cooldown,
+  exhausted budget, and already collected outcomes. Cooldown skips also emit
+  `funding.refresh_skipped` with the deadline.
+- `funding.refresh_failed`: configuration or persistence failure with its `stage`
+  (for example, `configuration`, `read_state`, `save_budget`, or `save_snapshot`).
+- `funding.read_completed` / `funding.read_failed`: saved-data read results.
+- `funding.api_failed`: exception at the refresh API boundary, sharing the collector ID.
+
+Diagnostics omit error messages, credentials, authorization headers, URLs, and
+response bodies. Generic browser error messages remain unchanged. Logs explain
+failures without changing quotas, retry policy, or saved snapshot selection.
